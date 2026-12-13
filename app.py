@@ -1,22 +1,23 @@
-
 from flask import Flask, render_template, request
 import numpy as np
 from scipy import stats
 import re
-import math
 
 app = Flask(__name__)
 
 
 def parse_values(data):
-    """Convert comma or space separated values into numbers."""
-    parts = re.split(r"[,;\s]+", data.strip())
-
-    if not parts or any(part == "" for part in parts):
+    """Convert comma, semicolon, or whitespace separated values into numbers."""
+    cleaned = data.strip()
+    if not cleaned:
         raise ValueError("Please enter valid numbers.")
 
+    parts = re.split(r"[,;\s]+", cleaned)
+    if any(part == "" for part in parts):
+        raise ValueError("Please check for extra commas or separators.")
+
     try:
-        values = np.array([float(part) for part in parts])
+        values = np.array([float(part) for part in parts], dtype=float)
     except ValueError:
         raise ValueError("Only numerical values are allowed.")
 
@@ -26,9 +27,11 @@ def parse_values(data):
     return values
 
 
-def interpret_correlation(r):
-    strength = abs(r)
+def interpret_correlation(r, method="pearson"):
+    if np.isnan(r):
+        return "Undefined Correlation"
 
+    strength = abs(r)
     if strength < 0.20:
         level = "Very Weak"
     elif strength < 0.40:
@@ -40,22 +43,16 @@ def interpret_correlation(r):
     else:
         level = "Very Strong"
 
-    if r > 0:
-        direction = "Positive"
-    elif r < 0:
-        direction = "Negative"
-    else:
-        direction = "No"
-
     if r == 0:
-        return "No Linear Correlation"
+        return "No Linear Correlation" if method == "pearson" else "No Monotonic Correlation"
 
-    return f"{level} {direction} Correlation"
+    direction = "Positive" if r > 0 else "Negative"
+    rel_type = "Linear" if method == "pearson" else "Monotonic"
+    return f"{level} {direction} {rel_type} Correlation"
 
 
 @app.route("/", methods=["GET", "POST"])
 def home():
-
     result = None
     error = None
 
@@ -64,72 +61,63 @@ def home():
     method = "pearson"
 
     if request.method == "POST":
-
         x_input = request.form.get("x_values", "")
         y_input = request.form.get("y_values", "")
         method = request.form.get("method", "pearson")
 
         try:
+            if method not in ["pearson", "spearman"]:
+                raise ValueError("Invalid correlation method.")
 
             x = parse_values(x_input)
             y = parse_values(y_input)
 
             if len(x) != len(y):
-                raise ValueError(
-                    "X and Y must contain equal numbers of values."
-                )
+                raise ValueError("X and Y must contain equal numbers of values.")
 
-            if len(x) < 2:
-                raise ValueError(
-                    "Please enter at least two pairs of values."
-                )
+            min_len = 3 if method == "spearman" else 2
+            if len(x) < min_len:
+                raise ValueError(f"Please enter at least {min_len} pairs of values for {method}.")
 
             if np.ptp(x) == 0 or np.ptp(y) == 0:
-                raise ValueError(
-                    "Both datasets must contain varying values."
-                )
+                raise ValueError("Both datasets must contain varying values.")
 
-            # Pearson correlation
             pearson = stats.pearsonr(x, y)
-
-            # Spearman correlation
             spearman = stats.spearmanr(x, y)
 
-            if method not in ["pearson", "spearman"]:
-                raise ValueError("Invalid correlation method.")
+            pearson_r = float(pearson.statistic)
+            pearson_p = float(pearson.pvalue)
+            spearman_r = float(spearman.statistic)
+            spearman_p = float(spearman.pvalue)
 
             if method == "pearson":
-                coefficient = float(pearson.statistic)
-                p_value = float(pearson.pvalue)
+                coefficient, p_value = pearson_r, pearson_p
             else:
-                coefficient = float(spearman.statistic)
-                p_value = float(spearman.pvalue)
+                coefficient, p_value = spearman_r, spearman_p
 
-            # Linear regression for graph
+            # Sorted x for clean trendline plotting
+            sort_idx = np.argsort(x)
+            x_sorted = x[sort_idx]
             regression = stats.linregress(x, y)
-
-            trendline = (
-                regression.slope * x + regression.intercept
-            )
+            trendline = regression.slope * x_sorted + regression.intercept
 
             result = {
                 "coefficient": round(coefficient, 4),
                 "p_value": round(p_value, 6),
-                "interpretation": interpret_correlation(
-                    coefficient
-                ),
+                "interpretation": interpret_correlation(coefficient, method),
                 "sample_size": len(x),
-                "pearson": round(float(pearson.statistic), 4),
-                "spearman": round(float(spearman.statistic), 4),
+                "pearson": round(pearson_r, 4),
+                "spearman": round(spearman_r, 4),
                 "x": x.tolist(),
                 "y": y.tolist(),
-                "trendline": trendline.tolist()
+                "trendline_x": x_sorted.tolist(),
+                "trendline": trendline.tolist(),
             }
 
         except ValueError as e:
             error = str(e)
-
-        except Exception:
+        except Exception as e:
+            app.logger.error(f"Calculation error: {e}")
             error = "Unable to calculate. Please check your data."
 
     return render_template(
@@ -138,9 +126,9 @@ def home():
         error=error,
         x_input=x_input,
         y_input=y_input,
-        method=method
+        method=method,
     )
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=False)
